@@ -14,6 +14,5 @@ export function createBall() {
     emissiveIntensity: 0.2,
   });
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.set(0, 5, 0);
   return { mesh, radius };
 }

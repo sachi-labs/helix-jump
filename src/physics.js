@@ -6,7 +6,7 @@ import * as CANNON from 'cannon-es';
 export class PhysicsWorld {
   constructor() {
     this.world = new CANNON.World({
-      gravity: new CANNON.Vec3(0, -25, 0),
+      gravity: new CANNON.Vec3(0, -12, 0),
     });
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
     this.world.defaultContactMaterial.restitution = 0.5;
@@ -42,19 +42,29 @@ export class PhysicsWorld {
     // Slightly lower restitution for the ball
     body.linearDamping = 0.1;
     body.angularDamping = 0.3;
+    body.ccdRadius = radius;
+    body.ccdMotionThreshold = 0.01;
     this.world.addBody(body);
     this.ballBody = body;
     return body;
   }
 
   addPlatform(w, h, d, localX, localY, localZ) {
-    const body = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    const body = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC });
     body.addShape(new CANNON.Box(new CANNON.Vec3(w / 2, h / 2, d / 2)));
     this.world.addBody(body);
     this.platformBodies.push(body);
     this.platformPositions.push(new CANNON.Vec3(localX, localY, localZ));
     // Box by default has identity quaternion for local orientation
     this.platformQuaternions.push(new CANNON.Quaternion());
+    return body;
+  }
+
+  addCentralColumn(radius, height) {
+    const body = new CANNON.Body({ mass: 0, type: CANNON.Body.STATIC });
+    body.addShape(new CANNON.Cylinder(radius, radius, height, 8));
+    body.position.set(0, 0, 0);
+    this.world.addBody(body);
     return body;
   }
 
