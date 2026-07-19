@@ -1,7 +1,9 @@
 /**
  * Core game class — ties Three.js, Cannon-es, controls, audio, and UI together.
+ * Platform collision handled manually (no Cannon-es platform bodies).
  */
 import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
 import { PhysicsWorld } from './physics.js';
 import { Controls } from './controls.js';
 import { AudioManager } from './audio.js';
@@ -32,10 +34,10 @@ export class Game {
 
     // Camera
     this.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
-    this.camera.position.set(0, 2, 8);
+    this.camera.position.set(0, 5, 6);
     this.camera.lookAt(0, 0, 0);
     this._cameraTarget = new THREE.Vector3(0, 0, 0);
-    this._cameraOffset = new THREE.Vector3(0, 2, 8);
+    this._cameraOffset = new THREE.Vector3(0, 5, 6);
 
     // Tower group (rotates)
     this.towerGroup = new THREE.Group();
@@ -47,29 +49,25 @@ export class Game {
     // Build helix tower
     this.helix = new HelixTower(this.towerGroup, 80);
 
-    // Ball
+    // Ball — spawn at center above the tower
     const { mesh: ballMesh, radius: ballRadius } = createBall();
     this.ballMesh = ballMesh;
+    this.ballRadius = ballRadius;
     this.scene.add(ballMesh);
 
     // Physics
     this.physics = new PhysicsWorld();
-    // Place ball at top of tower
-    const startY = this.helix.numLevels * this.helix.levelHeight + 2;
-    this.physics.createBall(ballRadius, 0, startY, 0);
+    const spawnY = this.helix.numLevels * this.helix.levelHeight + 1;
+    this.physics.createBall(ballRadius, 0, spawnY, 0);
     this.ballBody = this.physics.ballBody;
+    // Freeze ball until the player starts (START state)
+    this.ballBody.type = CANNON.Body.STATIC;
+    this.ballBody.velocity.set(0, 0, 0);
+    this.ballBody.angularVelocity.set(0, 0, 0);
 
-    // Add platform bodies
-    for (const p of this.helix.platforms) {
-      this.physics.addPlatform(
-        p.segmentWidth, p.segmentHeight, p.segmentDepth,
-        p.localX, p.y - this.helix.numLevels * this.helix.levelHeight / 2, p.localZ
-      );
-    }
-
-    // Add cylinder walls
+    // Add outer wall only (no central column — center is open)
     const towerHeight = this.helix.numLevels * this.helix.levelHeight;
-    this.physics.addWall(this.helix.ringRadius + 0.8, towerHeight + 10, 24);
+    this.physics.addWall(this.helix.outerRadius + 0.8, towerHeight + 10, 24);
 
     // Controls
     this.controls = new Controls(canvas);
@@ -168,6 +166,9 @@ export class Game {
     this.startScreen.classList.add('hidden');
     this.hud.classList.add('visible');
     document.getElementById('mute-btn').style.display = 'flex';
+    // Re-enable ball physics now that we're playing
+    this.ballBody.type = CANNON.Body.DYNAMIC;
+    this.ballBody.wakeUp();
     // Unmute on first interaction
     if (this.audio.ctx && this.audio.ctx.state === 'suspended') {
       this.audio.ctx.resume();
@@ -186,15 +187,14 @@ export class Game {
     this._targetRotation = 0;
     this.towerGroup.rotation.y = 0;
 
-    const startY = this.helix.numLevels * this.helix.levelHeight + 2;
-    this.ballBody.position.set(0, startY, 0);
+    const spawnY = this.helix.numLevels * this.helix.levelHeight + 1;
+    this.ballBody.position.set(0, spawnY, 0);
     this.ballBody.velocity.set(0, 0, 0);
     this.ballBody.angularVelocity.set(0, 0, 0);
     this.ballBody.quaternion.set(0, 0, 0, 1);
+    this.ballBody.type = CANNON.Body.STATIC;
 
     this._shakeAmount = 0;
-    this.startScreen.addEventListener('click', this._startHandler);
-    this.startScreen.addEventListener('touchstart', this._startHandler, { passive: true });
   }
 
   gameOver() {
@@ -226,27 +226,26 @@ export class Game {
 
     if (this.state === STATES.PLAYING) {
       // Rotate tower based on input
-      const rotSpeed = 2.5;
+      const rotSpeed = 4.0;
       this._targetRotation += rotInput * rotSpeed * dt;
     }
 
     // Smoothly lerp rotation
-    this._towerRotation += (this._targetRotation - this._towerRotation) * Math.min(1, dt * 8);
+    this._towerRotation += (this._targetRotation - this._towerRotation) * Math.min(1, dt * 12);
     this.towerGroup.rotation.y = this._towerRotation;
 
-    // Update physics bodies to follow tower rotation
-    this.physics.updateTowerRotation(this._towerRotation);
-
-    // Physics step (sub-stepped)
-    this.physics.step(dt);
+    // Physics step only while playing — freeze ball motion on START / GAME_OVER
+    if (this.state === STATES.PLAYING) {
+      this.physics.step(dt);
+    }
 
     // Sync ball mesh with physics body
     this.ballMesh.position.copy(this.ballBody.position);
     this.ballMesh.quaternion.copy(this.ballBody.quaternion);
 
-    // Detect collision with platforms (check ball height vs platform heights)
+    // Manual platform collision (no Cannon-es platform bodies needed)
     if (this.state === STATES.PLAYING) {
-      this._checkPlatformCollisions();
+      this._handlePlatformCollision();
     }
 
     // Particles update
@@ -261,16 +260,14 @@ export class Game {
     const ballY = this.ballMesh.position.y;
     const ballX = this.ballMesh.position.x;
     const ballZ = this.ballMesh.position.z;
-    // Camera is slightly behind and above the ball
-    const camY = Math.max(ballY + 2.5, 1);
-    const camDist = 7;
-    this._cameraTarget.lerp(new THREE.Vector3(ballX * 0.3, ballY + 1, ballZ * 0.3), dt * 3);
+    const camY = Math.max(ballY + 5, 3);
+    const camDist = 6;
+    this._cameraTarget.lerp(new THREE.Vector3(ballX * 0.3, ballY, ballZ * 0.3), dt * 3);
 
     // Smooth camera position
     const tx = this._cameraTarget.x;
-    const ty = this._cameraTarget.y;
     const tz = this._cameraTarget.z;
-    this.camera.position.lerp(new THREE.Vector3(tx, ty + 2.5, tz + camDist), dt * 3);
+    this.camera.position.lerp(new THREE.Vector3(tx, camY, tz + camDist), dt * 3);
     this.camera.lookAt(this._cameraTarget);
 
     // Screen shake
@@ -287,63 +284,72 @@ export class Game {
     this.renderer.render(this.scene, this.camera);
   }
 
-  _checkPlatformCollisions() {
-    const by = this.ballBody.position.y;
+  _handlePlatformCollision() {
     const bx = this.ballBody.position.x;
+    const by = this.ballBody.position.y;
     const bz = this.ballBody.position.z;
-    const dist = Math.sqrt(bx * bx + bz * bz);
+    const radius = this.ballRadius;
+    const bottom = by - radius;
 
-    // Check if ball is within ring radius
-    if (dist > this.helix.ringRadius - 0.3) return;
-
+    // Check each platform segment
     for (const p of this.helix.platforms) {
-      // Check if ball is near this platform's level
-      const pLocalY = p.y - this.helix.numLevels * this.helix.levelHeight / 2;
-      if (Math.abs(by - pLocalY) < 0.4) {
-        // Check radial distance
-        const dx = bx - p.localX;
-        const dz = bz - p.localZ;
-        // Rotate platform position by tower rotation
-        const cos = Math.cos(this._towerRotation);
-        const sin = Math.sin(this._towerRotation);
-        const px = p.localX * cos - p.localZ * sin;
-        const pz = p.localX * sin + p.localZ * cos;
-        const dx2 = bx - px;
-        const dz2 = bz - pz;
-        const hitDist = Math.sqrt(dx2 * dx2 + dz2 * dz2);
-        if (hitDist < this.helix.segmentWidth * 0.6) {
-          const now = performance.now();
-          if (now - this._lastCollisionTime > 100) {
-            this.audio.bounce();
-            this.particles.emit(this.ballMesh.position.x, this.ballMesh.position.y, this.ballMesh.position.z, p.color, 8, 2);
-            this._lastCollisionTime = now;
+      // Platform Y position in physics world space
+      const pLocalY = p.y - (this.helix.numLevels * this.helix.levelHeight) / 2;
+      const platformTop = pLocalY + this.helix.segmentHeight / 2;
+      const platformBottom = pLocalY - this.helix.segmentHeight / 2;
 
-            // Score: track how many levels the ball has passed
-            const levelIndex = Math.floor(
-              (this.helix.numLevels * this.helix.levelHeight - pLocalY) / this.helix.levelHeight
-            );
-            if (levelIndex > this._lastPlatformLevel && this._lastPlatformLevel >= 0) {
-              const newLevels = levelIndex - this._lastPlatformLevel;
-              this.score += newLevels;
-              this.hud.textContent = String(this.score);
-              this.audio.scoreTick();
-            }
-            this._lastPlatformLevel = levelIndex;
-          }
-        }
+      // Only check platforms near the ball
+      if (bottom > platformTop + 0.1 || by < platformBottom) continue;
+
+      // Check if ball is within this platform's radial range
+      const dist = Math.sqrt(bx * bx + bz * bz);
+      if (dist < p.innerRadius || dist > p.outerRadius) continue;
+
+      // Check if ball is within this platform's angular range (accounting for tower rotation)
+      const ballAngle = Math.atan2(bz, bx);
+      let startAngle = p.startAngle + this._towerRotation;
+      let endAngle = p.endAngle + this._towerRotation;
+      // Normalize angles to [0, 2PI)
+      startAngle = ((startAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+      endAngle = ((endAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+      const normalizedBallAngle = ((ballAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+
+      let onPlatform = false;
+      if (startAngle < endAngle) {
+        onPlatform = normalizedBallAngle >= startAngle && normalizedBallAngle <= endAngle;
+      } else {
+        onPlatform = normalizedBallAngle >= startAngle || normalizedBallAngle <= endAngle;
       }
-    }
 
-    // Also check if ball passed a level boundary (gap)
-    const normalizedY = this.helix.numLevels * this.helix.levelHeight - (by + this.helix.numLevels * this.helix.levelHeight / 2);
-    const approxLevel = Math.floor(normalizedY / this.helix.levelHeight);
-    if (approxLevel > this._lastPlatformLevel + 2 && this._lastPlatformLevel >= 0) {
-      const newLevels = approxLevel - this._lastPlatformLevel - 1;
-      if (newLevels > 0) {
-        this.score += newLevels;
-        this.hud.textContent = String(this.score);
-        this.audio.scoreTick();
-        this._lastPlatformLevel = approxLevel - 1;
+      if (onPlatform) {
+        // Ball landed on platform — bounce it
+        this.ballBody.position.y = platformTop + radius + 0.01; // push above surface
+        const vy = this.ballBody.velocity.y;
+        if (vy < 0) {
+          this.ballBody.velocity.y = -vy * 0.6; // bounce with restitution
+          // Add slight random horizontal deflection
+          this.ballBody.velocity.x += (Math.random() - 0.5) * 0.5;
+          this.ballBody.velocity.z += (Math.random() - 0.5) * 0.5;
+        }
+
+        // Audio + particles (with cooldown)
+        const now = performance.now();
+        if (now - this._lastCollisionTime > 100) {
+          this.audio.bounce();
+          this.particles.emit(bx, platformTop, bz, p.color, 8, 2);
+          this._lastCollisionTime = now;
+
+          // Score
+          const levelIndex = p.level;
+          if (levelIndex > this._lastPlatformLevel && this._lastPlatformLevel >= 0) {
+            const newLevels = levelIndex - this._lastPlatformLevel;
+            this.score += newLevels;
+            this.hud.textContent = String(this.score);
+            this.audio.scoreTick();
+          }
+          this._lastPlatformLevel = levelIndex;
+        }
+        break; // Only handle one platform per frame
       }
     }
   }
