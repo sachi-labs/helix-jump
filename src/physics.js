@@ -9,7 +9,7 @@ export class PhysicsWorld {
       gravity: new CANNON.Vec3(0, -12, 0),
     });
     this.world.broadphase = new CANNON.SAPBroadphase(this.world);
-    this.world.defaultContactMaterial.restitution = 0.5;
+    this.world.defaultContactMaterial.restitution = 0.6;
     this.world.defaultContactMaterial.friction = 0.3;
 
     // Ground death plane (very far down)
@@ -40,7 +40,7 @@ export class PhysicsWorld {
     body.addShape(new CANNON.Sphere(radius));
     body.position.set(x, y, z);
     // Slightly lower restitution for the ball
-    body.linearDamping = 0.1;
+    body.linearDamping = 0.05;
     body.angularDamping = 0.3;
     body.ccdRadius = radius;
     body.ccdMotionThreshold = 0.01;
@@ -49,14 +49,37 @@ export class PhysicsWorld {
     return body;
   }
 
-  addPlatform(w, h, d, localX, localY, localZ) {
+  addPlatform(innerRadius, outerRadius, startAngle, endAngle, height, localY) {
+    return this.addPlatformArc(
+      innerRadius,
+      outerRadius,
+      startAngle,
+      endAngle,
+      height,
+      localY
+    );
+  }
+
+  addPlatformArc(innerRadius, outerRadius, startAngle, endAngle, height, localY) {
+    const ringRadius = (innerRadius + outerRadius) / 2;
+    const centerAngle = (startAngle + endAngle) / 2;
+    const arcAngle = endAngle - startAngle;
+    const width = 2 * ringRadius * Math.sin(arcAngle / 2);
+    const depth = outerRadius - innerRadius;
+    const localX = Math.cos(centerAngle) * ringRadius;
+    const localZ = Math.sin(centerAngle) * ringRadius;
+    const localRotation = Math.PI / 2 - centerAngle;
+
     const body = new CANNON.Body({ mass: 0, type: CANNON.Body.KINEMATIC });
-    body.addShape(new CANNON.Box(new CANNON.Vec3(w / 2, h / 2, d / 2)));
+    body.addShape(new CANNON.Box(new CANNON.Vec3(width / 2, height / 2, depth / 2)));
+    body.position.set(localX, localY, localZ);
+    body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), localRotation);
     this.world.addBody(body);
     this.platformBodies.push(body);
     this.platformPositions.push(new CANNON.Vec3(localX, localY, localZ));
-    // Box by default has identity quaternion for local orientation
-    this.platformQuaternions.push(new CANNON.Quaternion());
+    const localQuaternion = new CANNON.Quaternion();
+    localQuaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), localRotation);
+    this.platformQuaternions.push(localQuaternion);
     return body;
   }
 
@@ -102,7 +125,8 @@ export class PhysicsWorld {
       const rx = local.x * cos - local.z * sin;
       const rz = local.x * sin + local.z * cos;
       body.position.set(rx, local.y, rz);
-      body.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), angleRad);
+      this._tempQuat.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), angleRad);
+      this._tempQuat.mult(this.platformQuaternions[i], body.quaternion);
       body.updateAABB(); // So broadphase picks up the new position
     }
   }

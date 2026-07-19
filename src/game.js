@@ -33,10 +33,10 @@ export class Game {
 
     // Camera
     this.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
-    this.camera.position.set(0, 2, 8);
+    this.camera.position.set(0, 5, 6);
     this.camera.lookAt(0, 0, 0);
     this._cameraTarget = new THREE.Vector3(0, 0, 0);
-    this._cameraOffset = new THREE.Vector3(0, 2, 8);
+    this._cameraOffset = new THREE.Vector3(0, 5, 6);
 
     // Tower group (rotates)
     this.towerGroup = new THREE.Group();
@@ -67,8 +67,8 @@ export class Game {
     // Add platform bodies
     for (const p of this.helix.platforms) {
       this.physics.addPlatform(
-        p.segmentWidth, p.segmentHeight, p.segmentDepth,
-        p.localX, p.y - this.helix.numLevels * this.helix.levelHeight / 2, p.localZ
+        p.innerRadius, p.outerRadius, p.startAngle, p.endAngle,
+        p.segmentHeight, p.y - this.helix.numLevels * this.helix.levelHeight / 2
       );
     }
 
@@ -216,12 +216,9 @@ export class Game {
     this.ballBody.velocity.set(0, 0, 0);
     this.ballBody.angularVelocity.set(0, 0, 0);
     this.ballBody.quaternion.set(0, 0, 0, 1);
-    this.ballBody.type = CANNON.Body.DYNAMIC;
-    this.ballBody.wakeUp();
+    this.ballBody.type = CANNON.Body.STATIC;
 
     this._shakeAmount = 0;
-    this.startScreen.addEventListener('click', this._startHandler);
-    this.startScreen.addEventListener('touchstart', this._startHandler, { passive: true });
   }
 
   gameOver() {
@@ -253,12 +250,12 @@ export class Game {
 
     if (this.state === STATES.PLAYING) {
       // Rotate tower based on input
-      const rotSpeed = 2.5;
+      const rotSpeed = 4.0;
       this._targetRotation += rotInput * rotSpeed * dt;
     }
 
     // Smoothly lerp rotation
-    this._towerRotation += (this._targetRotation - this._towerRotation) * Math.min(1, dt * 8);
+    this._towerRotation += (this._targetRotation - this._towerRotation) * Math.min(1, dt * 12);
     this.towerGroup.rotation.y = this._towerRotation;
 
     // Update physics bodies to follow tower rotation (always, so platforms stay synced)
@@ -290,16 +287,15 @@ export class Game {
     const ballY = this.ballMesh.position.y;
     const ballX = this.ballMesh.position.x;
     const ballZ = this.ballMesh.position.z;
-    // Camera is slightly behind and above the ball
-    const camY = Math.max(ballY + 2.5, 1);
-    const camDist = 7;
-    this._cameraTarget.lerp(new THREE.Vector3(ballX * 0.3, ballY + 1, ballZ * 0.3), dt * 3);
+    // Camera follows from above while preserving the angled tower view
+    const camY = Math.max(ballY + 5, 3);
+    const camDist = 6;
+    this._cameraTarget.lerp(new THREE.Vector3(ballX * 0.3, ballY, ballZ * 0.3), dt * 3);
 
     // Smooth camera position
     const tx = this._cameraTarget.x;
-    const ty = this._cameraTarget.y;
     const tz = this._cameraTarget.z;
-    this.camera.position.lerp(new THREE.Vector3(tx, ty + 2.5, tz + camDist), dt * 3);
+    this.camera.position.lerp(new THREE.Vector3(tx, camY, tz + camDist), dt * 3);
     this.camera.lookAt(this._cameraTarget);
 
     // Screen shake

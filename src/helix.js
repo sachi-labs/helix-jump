@@ -4,84 +4,143 @@
  */
 import * as THREE from 'three';
 
-const COLORS = [
-  0xff4757, 0xff6b81, 0xffa502, 0xffd43b,
-  0x2ed573, 0x26de81, 0x1e90ff, 0x3742fa,
-  0x5f27cd, 0x8854d0, 0xfd79a8, 0x00cec9,
-];
-
 export class HelixTower {
   constructor(group, numLevels = 80) {
     this.group = group;
     this.numLevels = numLevels;
-    this.platforms = []; // { mesh, bodyIndex, color, y, isGap }
-    this.gapIndex = 0;   // which segment in the ring is the gap
-    this.gapAngle = Math.PI * 0.5; // how wide the gap is
-    this.lastLevelPassed = -1; // track for scoring
+    this.platforms = [];
+    this.gapIndex = 0;
+    this.lastLevelPassed = -1;
 
     // Configuration
-    this.ringRadius = 3;
+    this.innerRadius = 2.2;
+    this.outerRadius = 3.8;
+    this.ringRadius = (this.innerRadius + this.outerRadius) / 2;
     this.segments = 8;
-    this.segmentWidth = (Math.PI * 2 * this.ringRadius) / this.segments * 0.45;
-    this.segmentDepth = 0.8;
+    this.segAngle = (Math.PI * 2) / this.segments;
+    this.gapAngle = this.segAngle * 0.15;
+    this.segmentWidth = this.ringRadius * (this.segAngle - this.gapAngle);
+    this.segmentDepth = this.outerRadius - this.innerRadius;
     this.segmentHeight = 0.25;
     this.levelHeight = 0.6;
 
     this._build();
   }
 
+  _createSegmentGeometry(startAngle, endAngle) {
+    const shape = new THREE.Shape();
+
+    shape.moveTo(
+      Math.cos(startAngle) * this.outerRadius,
+      Math.sin(startAngle) * this.outerRadius
+    );
+    shape.absarc(0, 0, this.outerRadius, startAngle, endAngle, false);
+    shape.lineTo(
+      Math.cos(endAngle) * this.innerRadius,
+      Math.sin(endAngle) * this.innerRadius
+    );
+    shape.absarc(0, 0, this.innerRadius, endAngle, startAngle, true);
+    shape.closePath();
+
+    const geometry = new THREE.ExtrudeGeometry(shape, {
+      depth: this.segmentHeight,
+      bevelEnabled: false,
+      curveSegments: 12,
+    });
+
+    // Shapes are created in XY; rotate into XZ and center the extrusion on Y.
+    geometry.rotateX(-Math.PI / 2);
+    geometry.translate(0, -this.segmentHeight / 2, 0);
+    geometry.computeVertexNormals();
+
+    return geometry;
+  }
+
+  _addCentralPole() {
+    const towerHeight = this.numLevels * this.levelHeight;
+    const geometry = new THREE.CylinderGeometry(0.6, 0.6, towerHeight, 16);
+    const material = new THREE.MeshStandardMaterial({
+      color: 0x888888,
+      metalness: 0.8,
+      roughness: 0.2,
+      transparent: true,
+      opacity: 0.3,
+    });
+    const pole = new THREE.Mesh(geometry, material);
+
+    // The level stack is centered half a level above the group's origin.
+    pole.position.y = this.levelHeight / 2;
+    this.group.add(pole);
+  }
+
   _build() {
+    this._addCentralPole();
+
+    const segmentGeometries = Array.from({ length: this.segments }, (_, seg) => {
+      const startAngle = seg * this.segAngle + this.gapAngle / 2;
+      const endAngle = (seg + 1) * this.segAngle - this.gapAngle / 2;
+
+      return {
+        startAngle,
+        endAngle,
+        geometry: this._createSegmentGeometry(startAngle, endAngle),
+      };
+    });
+
     for (let level = 0; level < this.numLevels; level++) {
       // Gap rotates progressively to form the helix
       const gapSegment = (level * 3) % this.segments;
-      const color = COLORS[level % COLORS.length];
+      const levelColor = new THREE.Color().setHSL(
+        ((level * 30) % 360) / 360,
+        0.7,
+        0.6
+      );
+      const color = levelColor.getHex();
       const y = this.numLevels * this.levelHeight - level * this.levelHeight;
+      const localY = y - (this.numLevels * this.levelHeight) / 2;
 
       for (let seg = 0; seg < this.segments; seg++) {
         // Every other level, skip 2 segments for the gap (harder)
         const gapCount = level % 3 === 0 ? 2 : 1;
-        let isGap = false;
-        for (let g = 0; g < gapCount; g++) {
-          if (seg === (gapSegment + g) % this.segments) isGap = true;
-        }
+        const isGap = Array.from(
+          { length: gapCount },
+          (_, gapOffset) => (gapSegment + gapOffset) % this.segments
+        ).includes(seg);
 
-        const angle = (seg / this.segments) * Math.PI * 2;
-        const cx = Math.cos(angle) * this.ringRadius;
-        const cz = Math.sin(angle) * this.ringRadius;
+        if (isGap) continue;
 
-        // Each platform segment is a box
-        const geo = new THREE.BoxGeometry(this.segmentWidth, this.segmentHeight, this.segmentDepth);
-        const mat = new THREE.MeshStandardMaterial({
+        const { startAngle, endAngle, geometry } = segmentGeometries[seg];
+        const centerAngle = (startAngle + endAngle) / 2;
+        const localX = Math.cos(centerAngle) * this.ringRadius;
+        const localZ = Math.sin(centerAngle) * this.ringRadius;
+
+        const material = new THREE.MeshStandardMaterial({
           color,
           roughness: 0.4,
           metalness: 0.3,
           emissive: color,
-          emissiveIntensity: isGap ? 0 : 0.08,
+          emissiveIntensity: 0.15,
         });
-        const mesh = new THREE.Mesh(geo, mat);
+        const mesh = new THREE.Mesh(geometry, material);
 
-        // Position ring segment — radial orientation
-        mesh.position.set(cx, y - this.numLevels * this.levelHeight / 2, cz);
-        mesh.quaternion.setFromUnitVectors(
-          new THREE.Vector3(0, 0, 1),
-          new THREE.Vector3(cx, 0, cz).normalize()
-        );
-
+        mesh.position.y = localY;
         this.group.add(mesh);
 
-        if (!isGap) {
-          this.platforms.push({
-            mesh,
-            color,
-            y,
-            level,
-            localX: cx,
-            localZ: cz,
-            segmentWidth: this.segmentWidth,
-            segmentDepth: this.segmentDepth,
-            segmentHeight: this.segmentHeight,
-          });
-        }
+        this.platforms.push({
+          mesh,
+          color,
+          y,
+          level,
+          localX,
+          localZ,
+          segmentWidth: this.segmentWidth,
+          segmentDepth: this.segmentDepth,
+          segmentHeight: this.segmentHeight,
+          innerRadius: this.innerRadius,
+          outerRadius: this.outerRadius,
+          startAngle,
+          endAngle,
+        });
       }
     }
   }
